@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowRight,
@@ -18,106 +18,74 @@ import MapBox from "./MapBox";
 import PlantCard from "./PlantCard";
 import SiteFooter from "./SiteFooter";
 import SiteHeader from "./SiteHeader";
-import { isValidCoordinates } from "../lib/geo";
+import { distanceKm, isValidCoordinates } from "../lib/geo";
+import { nurseries as localNurseries, plants as localPlants } from "../data/plants";
 
 const initialFilters = { type: "All", color: "All", maxPrice: 5000, nurseryId: "", radiusKm: "" };
 const demoLocation = { lat: 32.9319, lng: 72.4197, source: "demo" };
-
-async function readCollection(response, collectionName) {
-  let result;
-  try {
-    result = await response.json();
-  } catch {
-    throw new Error("The server returned an unreadable response. Please try again.");
-  }
-  if (!response.ok) throw new Error(result.error || "Something went wrong. Please try again.");
-  if (!result || !Array.isArray(result[collectionName])) {
-    throw new Error(`The server returned an invalid ${collectionName} response.`);
-  }
-  return result;
-}
 
 export default function HomePage() {
   const [filters, setFilters] = useState(initialFilters);
   const [searchText, setSearchText] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
-  const [plants, setPlants] = useState([]);
-  const [nurseries, setNurseries] = useState([]);
-  const [plantTotal, setPlantTotal] = useState(0);
-  const [isLoading, setIsLoading] = useState(true);
-  const [plantError, setPlantError] = useState("");
-  const [nurseryError, setNurseryError] = useState("");
   const [userLocation, setUserLocation] = useState(null);
   const [isLocating, setIsLocating] = useState(false);
   const [locationMessage, setLocationMessage] = useState("");
 
-  const filterQuery = useMemo(() => {
-    const params = new URLSearchParams();
-    if (searchQuery) params.set("search", searchQuery);
-    if (filters.type !== "All") params.set("type", filters.type);
-    if (filters.color !== "All") params.set("color", filters.color);
-    params.set("maxPrice", String(filters.maxPrice));
-    if (filters.nurseryId) params.set("nurseryId", String(filters.nurseryId));
-    if (userLocation) {
-      params.set("lat", String(userLocation.lat));
-      params.set("lng", String(userLocation.lng));
-      if (filters.radiusKm) params.set("radiusKm", filters.radiusKm);
-    }
-    return params.toString();
-  }, [filters, searchQuery, userLocation]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      setIsLoading(true);
-      setPlantError("");
-      try {
-        const result = await readCollection(
-          await fetch(`/api/plants?${filterQuery}`, { signal: controller.signal }),
-          "plants",
+  const matchingPlants = useMemo(() => {
+    const query = searchQuery.toLocaleLowerCase();
+    return localPlants
+      .map((plant) => {
+        const distance = userLocation && isValidCoordinates(plant.nursery_lat, plant.nursery_lng)
+          ? distanceKm(userLocation, { lat: plant.nursery_lat, lng: plant.nursery_lng })
+          : null;
+        return { ...plant, distance_km: distance };
+      })
+      .filter((plant) => {
+        const searchFields = [
+          plant.name,
+          plant.variety,
+          plant.botanical_name,
+          plant.type,
+          ...plant.colors,
+          plant.description,
+          plant.nursery_name,
+          plant.nursery_city,
+          plant.area,
+          plant.nursery_address,
+        ];
+        return (
+          (filters.type === "All" || plant.type === filters.type) &&
+          (filters.color === "All" || plant.colors.includes(filters.color)) &&
+          plant.price <= filters.maxPrice &&
+          (!query || searchFields.some((field) => field.toLocaleLowerCase().includes(query))) &&
+          (!userLocation || !filters.radiusKm || plant.distance_km <= Number(filters.radiusKm))
         );
-        setPlants(result.plants);
-        setPlantTotal(Number.isFinite(result.total) ? result.total : result.plants.length);
-      } catch (error) {
-        if (error.name !== "AbortError") setPlantError(error.message);
-      } finally {
-        if (!controller.signal.aborted) setIsLoading(false);
-      }
-    }, 120);
+      })
+      .sort((left, right) => (
+        userLocation
+          ? left.distance_km - right.distance_km || left.id.localeCompare(right.id)
+          : left.id.localeCompare(right.id)
+      ));
+  }, [filters.color, filters.maxPrice, filters.radiusKm, filters.type, searchQuery, userLocation]);
 
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [filterQuery]);
+  const nurseries = useMemo(() => {
+    const matchingNurseries = localNurseries
+      .filter((nursery) => matchingPlants.some((plant) => plant.nurseryId === nursery.id))
+      .map((nursery) => ({
+        ...nursery,
+        distance_km: userLocation
+          ? distanceKm(userLocation, { lat: nursery.latitude, lng: nursery.longitude })
+          : null,
+        plant_count: matchingPlants.filter((plant) => plant.nurseryId === nursery.id).length,
+      }));
+    return userLocation
+      ? matchingNurseries.sort((left, right) => left.distance_km - right.distance_km)
+      : matchingNurseries.sort((left, right) => left.name.localeCompare(right.name));
+  }, [matchingPlants, userLocation]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    async function loadNurseries() {
-      try {
-        const params = new URLSearchParams();
-        if (searchQuery) params.set("search", searchQuery);
-        if (filters.type !== "All") params.set("type", filters.type);
-        if (filters.color !== "All") params.set("color", filters.color);
-        params.set("maxPrice", String(filters.maxPrice));
-        if (userLocation) {
-          params.set("lat", String(userLocation.lat));
-          params.set("lng", String(userLocation.lng));
-          if (filters.radiusKm) params.set("radiusKm", filters.radiusKm);
-        }
-        const result = await readCollection(
-          await fetch(`/api/nurseries?${params}`, { signal: controller.signal }),
-          "nurseries",
-        );
-        setNurseries(result.nurseries);
-        setNurseryError("");
-      } catch (error) {
-        if (error.name !== "AbortError") setNurseryError(error.message);
-      }
-    }
-    loadNurseries();
-    return () => controller.abort();
-  }, [userLocation, filters.radiusKm, filters.type, filters.color, filters.maxPrice, searchQuery]);
+  const plants = matchingPlants.filter((plant) => !filters.nurseryId || plant.nurseryId === filters.nurseryId);
+  const plantTotal = plants.length;
 
   function applyLocation(location) {
     setUserLocation(location);
@@ -261,15 +229,15 @@ export default function HomePage() {
               </div>
               <div className="clay-card absolute -bottom-5 -left-2 flex items-center gap-3 bg-[#fffdf7] p-4 sm:-left-9">
                 <span className="grid h-11 w-11 place-items-center rounded-2xl bg-[#fce4ec] text-[#a75c75]"><Sparkles size={20} /></span>
-                <div><p className="m-0 text-lg font-black">{plantTotal || "10"}+</p><p className="m-0 text-xs text-[#718276]">plants to love</p></div>
+                <div><p className="m-0 text-lg font-black">{plantTotal}</p><p className="m-0 text-xs text-[#718276]">plants to love</p></div>
               </div>
             </div>
           </div>
         </section>
 
         <section className="page-shell -mt-2 grid gap-3 sm:grid-cols-3">
-          <StatCard icon={<Leaf size={19} />} value={plantTotal || "10"} label="plants to discover" tone="mint" />
-          <StatCard icon={<Store size={19} />} value={nurseries.length || "4"} label="neighborhood nurseries" tone="pink" />
+          <StatCard icon={<Leaf size={19} />} value={plantTotal} label="plants to discover" tone="mint" />
+          <StatCard icon={<Store size={19} />} value={nurseries.length} label="neighborhood nurseries" tone="pink" />
           <StatCard icon={<MapPin size={19} />} value="Talagang" label="your city, a little greener" tone="blue" />
         </section>
 
@@ -290,16 +258,11 @@ export default function HomePage() {
               <button className="underline underline-offset-2" onClick={() => setFilters({ ...filters, nurseryId: "" })} type="button">Clear shop filter</button>
             </div>
           )}
-          {plantError && <p className="mt-6 rounded-2xl bg-[#fff0f0] p-4 text-sm font-semibold text-[#8b3c48]" role="alert">{plantError}</p>}
-          {isLoading ? (
-            <div className="grid gap-5 pt-7 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {Array.from({ length: 4 }, (_, index) => <div key={index} className="clay-card h-[390px] animate-pulse bg-[#f4f5ee]" />)}
-            </div>
-          ) : plants.length ? (
+          {plants.length ? (
             <div className="grid gap-5 pt-7 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               {plants.map((plant) => <PlantCard key={plant.id} plant={plant} />)}
             </div>
-          ) : !plantError ? (
+          ) : (
             <div className="clay-card mt-7 grid min-h-64 place-items-center p-8 text-center">
               <div>
                 <span className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-[#e8f5e9] text-[#42734e]"><Leaf size={24} /></span>
@@ -308,7 +271,7 @@ export default function HomePage() {
                 <button className="clay-btn" type="button" onClick={resetFilters}>Reset and explore</button>
               </div>
             </div>
-          ) : null}
+          )}
           <div className="mt-7 text-center">
             <span className="clay-badge bg-white"><Sparkles size={14} /> {plants.length} {plants.length === 1 ? "lovely plant" : "lovely plants"} to browse</span>
           </div>
@@ -323,7 +286,6 @@ export default function HomePage() {
               </div>
               <span className="clay-badge bg-white"><MapPin size={15} /> Talagang, Pakistan</span>
             </div>
-            {nurseryError && <p className="mb-5 rounded-2xl bg-[#fff0f0] p-4 text-sm font-semibold text-[#8b3c48]" role="alert">{nurseryError}</p>}
             <MapBox nurseries={nurseries} onFilterShop={filterByNursery} userLocation={userLocation} />
             <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
               <p className="m-0 text-sm text-[#718276]">Call ahead to confirm availability and seasonal opening times.</p>

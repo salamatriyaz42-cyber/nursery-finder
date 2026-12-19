@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -17,7 +17,7 @@ import {
 import PlantIllustration from "../../../components/PlantIllustration";
 import SiteFooter from "../../../components/SiteFooter";
 import SiteHeader from "../../../components/SiteHeader";
-import { isValidCoordinates } from "../../../lib/geo";
+import { getPlantById } from "../../../data/plants";
 
 export default function PlantDetailPage() {
   return (
@@ -29,46 +29,8 @@ export default function PlantDetailPage() {
 
 function PlantDetailContent() {
   const { id } = useParams();
-  const [plant, setPlant] = useState(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    const controller = new AbortController();
-    async function loadPlant() {
-      setIsLoading(true);
-      setError("");
-      try {
-        const params = new URLSearchParams({ id: String(id) });
-        const savedLocation = window.sessionStorage.getItem("nursery-finder-location");
-        if (savedLocation) {
-          try {
-            const location = JSON.parse(savedLocation);
-            const lat = Number(location.lat);
-            const lng = Number(location.lng);
-            if (isValidCoordinates(lat, lng)) {
-              params.set("lat", String(lat));
-              params.set("lng", String(lng));
-            }
-          } catch {
-            window.sessionStorage.removeItem("nursery-finder-location");
-          }
-        }
-        const response = await fetch(`/api/plants?${params}`, { signal: controller.signal });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || "Unable to load this plant.");
-        if (!result.plants[0]) throw new Error("We couldn't find that plant. It may have been removed.");
-        setPlant(result.plants[0]);
-      } catch (loadError) {
-        if (loadError.name !== "AbortError") setError(loadError.message);
-      } finally {
-        if (!controller.signal.aborted) setIsLoading(false);
-      }
-    }
-
-    if (id) loadPlant();
-    return () => controller.abort();
-  }, [id]);
+  const plant = getPlantById(String(id));
+  const error = plant ? "" : "We couldn't find that plant. It may have been removed.";
 
   const directionsUrl = plant
     ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${plant.nursery_lat},${plant.nursery_lng}`)}`
@@ -82,9 +44,7 @@ function PlantDetailContent() {
           <ArrowLeft size={17} aria-hidden="true" /> Back to all plants
         </Link>
 
-        {isLoading ? (
-          <div className="clay-card grid min-h-[420px] animate-pulse place-items-center bg-[#f3f5ed] p-8 text-[#718276]">Finding your plant details…</div>
-        ) : error ? (
+        {error ? (
           <div className="clay-card mx-auto grid min-h-[360px] max-w-2xl place-items-center p-8 text-center">
             <div>
               <span className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-[#fce4ec] text-[#a75c75]"><Tag size={23} /></span>
@@ -102,14 +62,18 @@ function PlantDetailContent() {
               <div className="mt-4 flex flex-wrap gap-2">
                 <span className="clay-badge bg-[#e8f5e9]"><CheckCircle size={14} /> In stock</span>
                 <span className="clay-badge bg-[#fce4ec]"><Tag size={14} /> {plant.type}</span>
-                <span className="clay-badge bg-[#e1f5fe]"><span className="h-3 w-3 rounded-full border border-black/10" style={{ backgroundColor: plant.color.toLowerCase() }} /> {plant.color}</span>
+                {plant.colors.map((color) => (
+                  <span className="clay-badge bg-[#e1f5fe]" key={color}>
+                    <span className="h-3 w-3 rounded-full border border-black/10" style={{ backgroundColor: color.toLowerCase() }} /> {color}
+                  </span>
+                ))}
               </div>
             </div>
 
             <div>
               <p className="eyebrow">{plant.botanical_name || "A local nursery favorite"}</p>
               <div className="mt-2 flex flex-wrap items-start justify-between gap-4">
-                <h1 className="m-0 text-[clamp(2.2rem,4vw,3.8rem)] font-black leading-[1.02] tracking-[-0.06em]">{plant.name}</h1>
+                <h1 className="m-0 text-[clamp(2.2rem,4vw,3.8rem)] font-black leading-[1.02] tracking-[-0.06em]">{plant.name} · {plant.variety}</h1>
                 <span className="clay-badge bg-[#fff1d8] px-4 py-2 text-base text-[#805728]">
                   Rs. {Number(plant.price).toLocaleString("en-PK")}
                 </span>
@@ -134,7 +98,7 @@ function PlantDetailContent() {
                       <h2 className="mb-0 mt-1 text-xl font-black">{plant.nursery_name}</h2>
                     </div>
                   </div>
-                  <span className="clay-badge"><MapPin size={14} /> {plant.area}</span>
+                  <span className="clay-badge"><MapPin size={14} /> {plant.nursery_city}</span>
                 </div>
                 {Number.isFinite(plant.distance_km) && (
                   <p className="mb-0 mt-3 inline-flex rounded-full bg-[#e8f5e9] px-3 py-1.5 text-xs font-extrabold text-[#315940]">
